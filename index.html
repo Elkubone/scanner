@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Scanner documenti</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#0f5c8c">
+<style>
+:root{--bg:#f3f5f7;--fg:#12202c;--card:#fff;--ac:#0f5c8c;--on:#fff;--line:#d5dce2;--mut:#5b6b78}
+@media(prefers-color-scheme:dark){:root{--bg:#0f171e;--fg:#e6edf3;--card:#18232d;--ac:#2f87c0;--line:#2a3946;--mut:#93a4b1}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{background:var(--ac);color:var(--on);padding:16px;font-size:20px;font-weight:700}
+main{padding:12px;max-width:640px;margin:auto}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:10px 14px}
+.p{background:var(--ac);color:var(--on);border-color:var(--ac);font-weight:700;width:100%;padding:16px;font-size:18px}
+.row{display:flex;gap:8px;margin:10px 0}.row button{flex:1}
+.doc{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
+.doc img{width:64px;height:84px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+.doc div{flex:1;min-width:0}.act{display:flex;gap:8px;width:100%}.act select{flex:1;min-width:0}.act button{flex:1}.doc b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+small,.empty{color:var(--mut)}.empty{text-align:center;padding:32px 8px}
+#scan,#view,#ed{position:fixed;inset:0;background:#000;color:#fff;display:flex;flex-direction:column;z-index:5}
+#view{overflow:auto;display:block;padding:12px;background:#222}#view img{width:100%;margin:8px 0;display:block}
+#view .x{position:sticky;top:0}
+#scan[hidden],#view[hidden],#ed[hidden],#toast[hidden]{display:none}
+#ew{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}#ec{touch-action:none}select{font:inherit;padding:8px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}.vt{position:sticky;top:0;background:#222;z-index:1}#view .bar{color:#fff}#cam{flex:1;min-height:0;width:100%;object-fit:contain;background:#000}
+.bar{display:flex;gap:8px;padding:10px;align-items:center;justify-content:space-between}
+.bar button{background:#222;color:#fff;border-color:#444}.bar .on{background:#fff;color:#000}
+.shut{width:72px;height:72px;border-radius:50%;background:#fff!important;border:6px solid #888!important;padding:0}
+#strip{display:flex;gap:6px;overflow-x:auto;padding:0 10px;min-height:58px}#strip img{height:54px;border-radius:4px;border:1px solid #666}
+#toast{position:fixed;left:12px;right:12px;bottom:24px;background:#222;color:#fff;padding:12px;border-radius:10px;z-index:9;text-align:center}
+</style></head><body>
+<header>Scanner documenti <small id="ver" style="font-weight:400;color:inherit;opacity:.8"></small></header>
+<main>
+ <button class="p" id="new">Nuova scansione</button>
+ <div class="row"><button id="bk">Backup</button><button id="rs">Ripristina</button></div>
+ <small>Le scansioni sono salvate solo su questo telefono. Fai un backup ogni tanto: se cancelli i dati di Chrome o disinstalli l'app, le scansioni spariscono.</small>
+ <div id="list" style="margin-top:14px"></div>
+</main>
+<section id="scan" hidden>
+ <div class="bar"><button id="close">Annulla</button>
+  </div>
+ <video id="cam" autoplay playsinline muted></video>
+ <div id="strip"></div>
+ <div class="bar"><button id="gal">Galleria</button><button class="shut" id="shot" aria-label="Scatta"></button><button id="done">Fine</button></div>
+</section>
+<div id="ed" hidden><div class="bar"><span id="et"></span><span><button id="ea">Auto</button> <button id="ef">Intera</button></span></div><div id="ew"><canvas id="ec"></canvas></div><div class="bar"><button id="ex">Annulla</button><span><button id="rl">↺</button> <button id="rr">↻</button></span><button id="en" class="on">Avanti</button></div></div>
+<div id="view" hidden></div><div id="toast" hidden></div>
+<input type="file" id="fg" accept="image/*" multiple hidden><input type="file" id="fr" accept=".json,application/json" hidden>
+<script>
+const $=s=>document.querySelector(s);
+let db,stream,shots=[],ed={};
+const rq=r=>new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
+const st=m=>db.transaction('docs',m).objectStore('docs');
+const all=()=>rq(st('readonly').getAll()),put=d=>rq(st('readwrite').put(d)),del=i=>rq(st('readwrite').delete(i));
+const toast=t=>{const e=$('#toast');e.textContent=t;e.hidden=false;setTimeout(()=>e.hidden=true,2800)};
+const fmt=d=>new Date(d).toLocaleString('it-IT',{dateStyle:'medium',timeStyle:'short'});
+const safe=n=>n.replace(/[^\w\- ]+/g,'_');
+const b64=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
+
+const o=indexedDB.open('scanner',1);
+o.onupgradeneeded=()=>o.result.createObjectStore('docs',{keyPath:'id'});
+o.onsuccess=()=>{db=o.result;render();navigator.storage?.persist?.()};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+const VER='5';$('#ver').textContent='v'+VER;
+caches.keys().then(k=>$('#ver').textContent='v'+VER+' · cache '+k.join(','));
+
+const CF={col:'none',gray:'grayscale(1)',bn:'grayscale(1) contrast(1.8)'};
+async function proc(blob,f){
+ if(f==='col')return blob;
+ const b=await createImageBitmap(blob),w=b.width,h=b.height,c=document.createElement('canvas');c.width=w;c.height=h;
+ const x=c.getContext('2d',{willReadFrequently:true});x.filter='grayscale(1)';x.drawImage(b,0,0);
+ if(f==='bn'){
+  const I=x.getImageData(0,0,w,h),d=I.data,S=new Float64Array((w+1)*(h+1));
+  for(let y=0;y<h;y++){let r=0;for(let i=0;i<w;i++){r+=d[(y*w+i)*4];S[(y+1)*(w+1)+i+1]=S[y*(w+1)+i+1]+r}}
+  const R=Math.max(8,Math.round(w/16));
+  for(let y=0;y<h;y++){const y0=Math.max(0,y-R),y1=Math.min(h,y+R+1);
+   for(let i=0;i<w;i++){const x0=Math.max(0,i-R),x1=Math.min(w,i+R+1),
+    m=(S[y1*(w+1)+x1]-S[y0*(w+1)+x1]-S[y1*(w+1)+x0]+S[y0*(w+1)+x0])/((x1-x0)*(y1-y0)),o=(y*w+i)*4;
+    d[o]=d[o+1]=d[o+2]=d[o]>m*.88?255:0}}
+  x.putImageData(I,0,0);
+ }
+ return new Promise(r=>c.toBlob(r,'image/jpeg',.85));
+}
+async function procAll(d){const r=[];for(const p of d.pages)r.push(await proc(p,d.filter||'col'));return r}
+async function render(){
+ const l=(await all()).sort((a,b)=>b.date-a.date),box=$('#list');
+ box.innerHTML=l.length?'':'<p class="empty">Nessun documento. Tocca «Nuova scansione» per iniziare.</p>';
+ for(const d of l){
+  const f=d.filter||'col',e=document.createElement('div');e.className='doc';
+  e.innerHTML=`<img src="${URL.createObjectURL(d.pages[0])}" style="filter:${CF[f]}"><div><b></b><small>${fmt(d.date)} · ${d.pages.length} pag.</small></div><span class="act"><select><option value="col">Colore</option><option value="gray">Grigio</option><option value="bn">B&amp;N</option></select><button>PDF</button><button>Elimina</button></span>`;
+  e.querySelector('b').textContent=d.name;
+  const s=e.querySelector('select');s.value=f;s.onchange=async()=>{d.filter=s.value;await put(d);render()};
+  e.querySelector('img').onclick=()=>view(d);
+  const [bp,bd]=e.querySelectorAll('button');
+  bp.onclick=async()=>{toast('Preparo il PDF…');out(await pdf(await procAll(d)),safe(d.name)+'.pdf','application/pdf')};
+  bd.onclick=async()=>{if(confirm('Eliminare «'+d.name+'»?')){await del(d.id);render()}};
+  box.append(e);
+ }
+}
+async function view(d){
+ toast('Elaboro…');const v=$('#view'),st=v.hidden?0:v.scrollTop,ps=await procAll(d);v.innerHTML='';
+ const top=document.createElement('div');top.className='bar vt';top.innerHTML='<button>Chiudi</button><button>+ Pagine</button><button>PDF</button>';
+ v.append(top);const [bc,ba,bp]=top.querySelectorAll('button');
+ bc.onclick=()=>v.hidden=true;
+ ba.onclick=()=>{v.hidden=true;ed.target=d;openScan()};
+ bp.onclick=async()=>out(await pdf(ps),safe(d.name)+'.pdf','application/pdf');
+ const upd=async f=>{await f();await put(d);render();view(d)};
+ ps.forEach((p,i)=>{
+  const w=document.createElement('div'),im=new Image(),b=document.createElement('div');
+  im.src=URL.createObjectURL(p);b.className='bar';
+  b.innerHTML=`<button>↺</button><span>Pagina ${i+1} di ${ps.length}</span><button>↻</button><button>Elimina</button>`;
+  const [l,r,x]=b.querySelectorAll('button');
+  l.onclick=()=>upd(async()=>{d.pages[i]=await rot(d.pages[i],-1)});
+  r.onclick=()=>upd(async()=>{d.pages[i]=await rot(d.pages[i],1)});
+  x.onclick=()=>{if(d.pages.length<2)return toast('Per togliere tutto usa «Elimina» nella lista');if(confirm('Eliminare la pagina '+(i+1)+'?'))upd(async()=>{d.pages.splice(i,1)})};
+  w.append(im,b);v.append(w);
+ });
+ v.hidden=false;v.scrollTop=st;
+}
+async function out(blob,name,type,dl){
+ const f=new File([blob],name,{type});
+ if(!dl&&navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]});return}catch(e){if(e.name==='AbortError')return}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+ toast('Salvato in Download: '+name);
+}
+async function pdf(blobs){
+ const E=new TextEncoder(),P=[],xr=[];let n=0;
+ const w=x=>{const b=typeof x==='string'?E.encode(x):x;P.push(b);n+=b.length};
+ const obj=(i,s)=>{xr[i]=n;w(`${i} 0 obj\n${s}\nendobj\n`)};
+ const N=blobs.length;
+ w('%PDF-1.4\n');
+ obj(1,'<</Type/Catalog/Pages 2 0 R>>');
+ obj(2,`<</Type/Pages/Count ${N}/Kids[${blobs.map((_,i)=>`${3+3*i} 0 R`).join(' ')}]>>`);
+ for(let i=0;i<N;i++){
+  const bm=await createImageBitmap(blobs[i]),W=595,H=Math.round(595*bm.height/bm.width);
+  const c=`q ${W} 0 0 ${H} 0 0 cm /I Do Q`;
+  obj(3+3*i,`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Contents ${4+3*i} 0 R/Resources<</XObject<</I ${5+3*i} 0 R>>>>>>`);
+  obj(4+3*i,`<</Length ${c.length}>>\nstream\n${c}\nendstream`);
+  const d=new Uint8Array(await blobs[i].arrayBuffer());
+  xr[5+3*i]=n;
+  w(`${5+3*i} 0 obj\n<</Type/XObject/Subtype/Image/Width ${bm.width}/Height ${bm.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${d.length}>>\nstream\n`);
+  w(d);w('\nendstream\nendobj\n');
+ }
+ const t=n,M=3*N+3;let x=`xref\n0 ${M}\n0000000000 65535 f \n`;
+ for(let i=1;i<M;i++)x+=String(xr[i]).padStart(10,'0')+' 00000 n \n';
+ w(x+`trailer\n<</Size ${M}/Root 1 0 R>>\nstartxref\n${t}\n%%EOF`);
+ return new Blob(P,{type:'application/pdf'});
+}
+async function openScan(){
+ shots=[];drawStrip();$('#scan').hidden=false;
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:3000},height:{ideal:4000}},audio:false});$('#cam').srcObject=stream}
+ catch(e){toast('Fotocamera non disponibile: usa «Galleria»')}
+}
+function closeScan(){stream?.getTracks().forEach(t=>t.stop());stream=null;ed.target=null;$('#scan').hidden=true}
+async function add(src,w,h){
+ const k=Math.min(1,2400/Math.max(w,h)),c=document.createElement('canvas');
+ c.width=Math.round(w*k);c.height=Math.round(h*k);c.getContext('2d').drawImage(src,0,0,c.width,c.height);
+ shots.push(await new Promise(r=>c.toBlob(r,'image/jpeg',.9)));drawStrip();
+}
+function drawStrip(){
+ const s=$('#strip');s.innerHTML='';
+ shots.forEach((p,i)=>{const m=new Image();m.src=URL.createObjectURL(p);m.onclick=()=>{if(confirm('Togliere la pagina '+(i+1)+'?')){shots.splice(i,1);drawStrip()}};s.append(m)});
+ $('#done').textContent=shots.length?`Fine (${shots.length})`:'Fine';
+}
+function done(){if(!shots.length)return closeScan();ed.i=0;ed.res=[];nextEd()}
+function detect(img){
+ const w=img.width,h=img.height,sc=320/Math.max(w,h),cw=Math.round(w*sc),ch=Math.round(h*sc),n=cw*ch;
+ const c=document.createElement('canvas');c.width=cw;c.height=ch;
+ const x=c.getContext('2d',{willReadFrequently:true});x.filter='grayscale(1) blur(2px)';x.drawImage(img,0,0,cw,ch);
+ const D=x.getImageData(0,0,cw,ch).data,g=new Uint8Array(n),hi=new Array(256).fill(0);
+ for(let i=0;i<n;i++){g[i]=D[i*4];hi[g[i]]++}
+ let sum=0,sb=0,wb=0,mx=0,th=128;for(let i=0;i<256;i++)sum+=i*hi[i];
+ for(let i=0;i<256;i++){wb+=hi[i];const wf=n-wb;if(!wb)continue;if(!wf)break;sb+=i*hi[i];const m=sb/wb-(sum-sb)/wf,v=wb*wf*m*m;if(v>mx){mx=v;th=i}}
+ let best=null;
+ for(const pol of[true,false]){
+  const m=new Uint8Array(n),seen=new Uint8Array(n);let comp=null;
+  for(let i=0;i<n;i++)m[i]=(g[i]>th)===pol?1:0;
+  for(let i=0;i<n;i++){
+   if(!m[i]||seen[i])continue;
+   const st=[i],pts=[];let bord=0;seen[i]=1;
+   while(st.length){const p=st.pop(),px=p%cw,py=(p/cw)|0;pts.push(p);
+    if(!px||!py||px===cw-1||py===ch-1)bord++;
+    for(const q of[px>0?p-1:-1,px<cw-1?p+1:-1,py>0?p-cw:-1,py<ch-1?p+cw:-1])if(q>=0&&m[q]&&!seen[q]){seen[q]=1;st.push(q)}}
+   if(!comp||pts.length>comp.pts.length)comp={pts,bord};
+  }
+  if(comp&&comp.pts.length>n*.12&&(!best||comp.bord<best.bord))best=comp;
+ }
+ if(!best)return[[.05,.05],[.95,.05],[.95,.95],[.05,.95]].map(([a,b])=>[a*w,b*h]);
+ let A=[1e9,0,0],B=[-1e9,0,0],C=[-1e9,0,0],E=[1e9,0,0];
+ for(const p of best.pts){const px=p%cw,py=(p/cw)|0,s=px+py,t=px-py;
+  if(s<A[0])A=[s,px,py];if(s>B[0])B=[s,px,py];if(t>C[0])C=[t,px,py];if(t<E[0])E=[t,px,py]}
+ return[A,C,B,E].map(p=>[p[1]/sc,p[2]/sc]);
+}
+async function warp(img,q){
+ const [p0,p1,p2,p3]=q,d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+ let W=Math.round(Math.max(d(p0,p1),d(p3,p2))),H=Math.round(Math.max(d(p0,p3),d(p1,p2)));
+ const k=Math.min(1,2400/Math.max(W,H));W=Math.max(2,Math.round(W*k));H=Math.max(2,Math.round(H*k));
+ const sw=img.width,sh=img.height,sc=document.createElement('canvas');sc.width=sw;sc.height=sh;
+ const sx=sc.getContext('2d',{willReadFrequently:true});sx.drawImage(img,0,0);const sd=sx.getImageData(0,0,sw,sh).data;
+ const [x0,y0]=p0,[x1,y1]=p1,[x2,y2]=p2,[x3,y3]=p3;
+ const dx1=x1-x2,dx2=x3-x2,dy1=y1-y2,dy2=y3-y2,dx3=x0-x1+x2-x3,dy3=y0-y1+y2-y3,den=dx1*dy2-dx2*dy1||1;
+ const g=(dx3*dy2-dx2*dy3)/den,h=(dx1*dy3-dx3*dy1)/den,a=x1-x0+g*x1,b=x3-x0+h*x3,dd=y1-y0+g*y1,e=y3-y0+h*y3;
+ const oc=document.createElement('canvas');oc.width=W;oc.height=H;
+ const ox=oc.getContext('2d'),O=ox.createImageData(W,H),od=O.data;
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){
+  const u=i/W,v=j/H,z=g*u+h*v+1,X=(a*u+b*v+x0)/z,Y=(dd*u+e*v+y0)/z;
+  const xi=Math.min(sw-2,Math.max(0,X|0)),yi=Math.min(sh-2,Math.max(0,Y|0)),fx=Math.min(1,Math.max(0,X-xi)),fy=Math.min(1,Math.max(0,Y-yi));
+  const o=(j*W+i)*4,p=(yi*sw+xi)*4,r=sw*4;
+  for(let c=0;c<3;c++)od[o+c]=(sd[p+c]*(1-fx)+sd[p+4+c]*fx)*(1-fy)+(sd[p+r+c]*(1-fx)+sd[p+r+4+c]*fx)*fy;
+  od[o+3]=255;
+ }
+ ox.putImageData(O,0,0);return new Promise(r=>oc.toBlob(r,'image/jpeg',.88));
+}
+async function nextEd(){
+ if(ed.i>=shots.length)return finish();
+ ed.img=await createImageBitmap(shots[ed.i]);ed.q=detect(ed.img);
+ $('#ed').hidden=false;$('#et').textContent=`Pagina ${ed.i+1} di ${shots.length}`;
+ $('#en').textContent=ed.i+1<shots.length?'Avanti':'Salva';drawEd();
+}
+function drawEd(){
+ const c=$('#ec'),bx=$('#ew'),im=ed.img;
+ ed.sc=Math.min(bx.clientWidth/im.width,bx.clientHeight/im.height);
+ c.width=Math.round(im.width*ed.sc);c.height=Math.round(im.height*ed.sc);
+ const x=c.getContext('2d');x.drawImage(im,0,0,c.width,c.height);
+ x.strokeStyle='#2f9';x.lineWidth=3;x.beginPath();
+ ed.q.forEach(([a,b],i)=>x[i?'lineTo':'moveTo'](a*ed.sc,b*ed.sc));x.closePath();x.stroke();
+ x.fillStyle='rgba(47,255,153,.55)';ed.q.forEach(([a,b])=>{x.beginPath();x.arc(a*ed.sc,b*ed.sc,16,0,7);x.fill()});
+}
+async function finish(){
+ $('#ed').hidden=true;
+ if(ed.target){const d=ed.target;d.pages.push(...ed.res);await put(d);closeScan();render();toast('Pagine aggiunte');return view(d)}
+ const n=prompt('Nome del documento','Scansione '+new Date().toLocaleDateString('it-IT'));
+ if(n===null)return;
+ await put({id:crypto.randomUUID(),name:n.trim()||'Scansione',date:Date.now(),pages:ed.res,filter:'col'});
+ closeScan();render();toast('Salvato. Scegli Colore, Grigio o B&N dalla lista.');
+}
+async function backup(){
+ const l=await all();if(!l.length)return toast('Non c\'è niente da salvare');
+ const docs=[];for(const d of l)docs.push({...d,pages:await Promise.all(d.pages.map(b64))});
+ out(new Blob([JSON.stringify({v:1,docs})],{type:'application/json'}),'backup-scanner-'+new Date().toISOString().slice(0,10)+'.json','application/json',true);
+}
+async function restore(f){
+ try{
+  const j=JSON.parse(await f.text());let n=0;
+  for(const d of j.docs){d.pages=await Promise.all(d.pages.map(u=>fetch(u).then(r=>r.blob())));await put(d);n++}
+  toast(n+' documenti ripristinati');render();
+ }catch(e){toast('File di backup non valido')}
+}
+$('#new').onclick=openScan;$('#close').onclick=closeScan;$('#done').onclick=done;
+$('#shot').onclick=()=>{const v=$('#cam');if(v.videoWidth){navigator.vibrate?.(30);add(v,v.videoWidth,v.videoHeight)}};
+$('#gal').onclick=()=>$('#fg').click();
+$('#fg').onchange=async e=>{for(const f of e.target.files){const b=await createImageBitmap(f);await add(b,b.width,b.height)}e.target.value=''};
+async function rot(blob,dir){
+ const b=await createImageBitmap(blob),c=document.createElement('canvas');c.width=b.height;c.height=b.width;
+ const x=c.getContext('2d');x.translate(c.width/2,c.height/2);x.rotate(dir*Math.PI/2);x.drawImage(b,-b.width/2,-b.height/2);
+ return new Promise(r=>c.toBlob(r,'image/jpeg',.9));
+}
+async function rotEd(d){shots[ed.i]=await rot(shots[ed.i],d);ed.img=await createImageBitmap(shots[ed.i]);ed.q=detect(ed.img);drawEd()}
+$('#rl').onclick=()=>rotEd(-1);$('#rr').onclick=()=>rotEd(1);
+let drag=-1;const ec=$('#ec');
+const pt=e=>{const r=ec.getBoundingClientRect();return[(e.clientX-r.left)/ed.sc,(e.clientY-r.top)/ed.sc]};
+ec.onpointerdown=e=>{const[p,q]=pt(e);let m=1e9;ed.q.forEach((c,i)=>{const d=Math.hypot(c[0]-p,c[1]-q)*ed.sc;if(d<m){m=d;drag=i}});if(m>70)drag=-1;ec.setPointerCapture(e.pointerId)};
+ec.onpointermove=e=>{if(drag<0)return;const[p,q]=pt(e);ed.q[drag]=[Math.max(0,Math.min(ed.img.width,p)),Math.max(0,Math.min(ed.img.height,q))];drawEd()};
+ec.onpointerup=()=>drag=-1;
+$('#ea').onclick=()=>{ed.q=detect(ed.img);drawEd()};
+$('#ef').onclick=()=>{const w=ed.img.width,h=ed.img.height;ed.q=[[0,0],[w,0],[w,h],[0,h]];drawEd()};
+$('#ex').onclick=()=>$('#ed').hidden=true;
+$('#en').onclick=async()=>{const b=$('#en');b.disabled=true;ed.res.push(await warp(ed.img,ed.q));b.disabled=false;ed.i++;nextEd()};
+$('#bk').onclick=backup;$('#rs').onclick=()=>$('#fr').click();
+$('#fr').onchange=e=>{if(e.target.files[0])restore(e.target.files[0]);e.target.value=''};
+</script></body></html>
